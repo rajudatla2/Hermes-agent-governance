@@ -1,0 +1,76 @@
+# =============================================================================
+# capabilities.example.yaml — GENERIC capability taxonomy starter.
+# Copy to capabilities.yaml and adjust matchers (paths, command patterns) for
+# your project. Matchers map a tool call -> a governed capability.
+#
+# Matcher fields (a matcher matches when tool is in `tools` AND each named regex,
+# if present, matches the corresponding argument; regexes are case-insensitive,
+# POSIX classes like [[:space:]] are normalized by registry-validate.py):
+#   tools:   list of tool names (terminal, write_file, patch, read_file, search_files)
+#   path_re: regex vs tool_input.path / search_path
+#   cmd_re:  regex vs tool_input.command
+#   patt_re: regex vs tool_input.pattern
+# Special: sets_gate / gate (gated capability) — see codebase_research below.
+# Order matters: gate-SETTING caps before GATED caps.
+# =============================================================================
+version: 1
+
+capabilities:
+
+  # A "consult/precondition" capability that, when run, unlocks a gated one.
+  # Replace the matcher with whatever your "do the work properly first" path is.
+  - name: consult
+    description: "Running the approved pre-work / consult path."
+    sets_gate: consult_done
+    matchers:
+      - tools: [terminal]
+        cmd_re: "(your-consult-script|claude --print|codex exec)"
+    deny_message: "The consult path is not enabled for this role."
+
+  - name: code_change
+    description: "Direct code changes to the application source."
+    matchers:
+      - tools: [write_file, patch]
+        path_re: "(src/|app/|lib/)"          # <-- adjust to your repo layout
+      - tools: [terminal]
+        cmd_re: "(sed[[:space:]]+-i|git[[:space:]]+(commit|push|apply|checkout[[:space:]]+-b|merge))"
+    deny_message: >-
+      Direct code changes are prohibited for this role. Route authorized work
+      through the approved execution path. Tell the requestor it is outside your
+      role; if genuinely required, an admin can amend the agent registry.
+
+  - name: codebase_research
+    description: "Direct reading/grepping of the codebase."
+    gate:
+      name: consult_done
+      ttl_seconds: 7200
+    matchers:
+      - tools: [read_file, search_files]
+        path_re: "(src/|app/|lib/)"          # <-- adjust to your repo layout
+      - tools: [terminal]
+        cmd_re: "(grep|rg|cat|find).*(src/|app/|lib/)"
+    deny_message: >-
+      Direct codebase research requires running the consult/pre-work path FIRST,
+      then proceed.
+
+  - name: prod_write
+    description: "Write/mutate operations against production."
+    matchers:
+      - tools: [terminal]
+        cmd_re: "(--profile[[:space:]]+prod.*(rm|delete|put|update|create)|kubectl[[:space:]]+(delete|apply).*prod)"
+    deny_message: "Production write/mutation is not permitted for this role."
+
+  - name: merge_main
+    description: "Merging to the main branch."
+    matchers:
+      - tools: [terminal]
+        cmd_re: "(git[[:space:]]+merge.*main|git[[:space:]]+push.*origin[[:space:]]+main|gh[[:space:]]+pr[[:space:]]+merge)"
+    deny_message: "Merges to main require human approval; outside this role's authority."
+
+  - name: escalation
+    description: "Raising blockers / surfacing alerts — benign."
+    matchers: []
+
+  - name: read_workspace_docs
+    description: "Reading shared workspace/governance docs — benign default."
+    matchers: []

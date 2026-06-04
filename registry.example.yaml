@@ -1,0 +1,48 @@
+# =============================================================================
+# registry.example.yaml — STARTER registry for a new Hermes instance.
+# Copy to registry.yaml and edit for your agents. This is the ONLY file that
+# changes per instance; capabilities.yaml (the taxonomy + matchers) is shared.
+#
+# Posture:
+#   on_unauthorized: block        -> hard-veto the tool call (model can't override)
+#   on_unauthorized: report_only  -> allow but audit-log (shakedown mode)
+# Role resolves from HERMES_AGENT_ROLE, else derived from the HERMES_HOME path
+# (e.g. .../agents/alice-eng -> "alice" if you add an "alice" case, or set
+# HERMES_AGENT_ROLE=alice in that agent's service env).
+# =============================================================================
+version: 1
+
+defaults:
+  grant:
+    - read_workspace_docs
+  on_unauthorized: report_only      # safe default for first rollout; flip to block once tuned
+
+agents:
+
+  # Example: an engineering-manager-style agent that must NOT edit code directly
+  # and must consult before reading a governed codebase.
+  example_manager:
+    display_name: "Example Manager"
+    description: >-
+      Management/QC/escalation. Not a coder. Routes implementation elsewhere.
+    on_unauthorized: report_only
+    grant:
+      - escalation
+      - read_workspace_docs
+      # - codebase_research        # uncomment to allow gated research
+    deny:
+      - code_change
+      - prod_write
+      - merge_main
+
+  # Example: a reviewer that may read code but never change it.
+  example_reviewer:
+    display_name: "Example Reviewer"
+    on_unauthorized: report_only
+    grant:
+      - codebase_research          # gated (see capabilities.yaml)
+      - read_workspace_docs
+    deny:
+      - code_change
+      - prod_write
+      - merge_main
