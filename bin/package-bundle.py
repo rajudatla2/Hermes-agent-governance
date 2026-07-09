@@ -23,6 +23,7 @@ DEFAULT_DIST = GOVDIR / "dist"
 ROOT_NAME = "agent-governance"
 
 EXCLUDE_DIRS = {
+    ".git",
     "state",
     "__pycache__",
     ".pytest_cache",

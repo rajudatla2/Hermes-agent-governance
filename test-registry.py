@@ -44,6 +44,7 @@ agents:
     grant:
       - consult
       - codebase_research
+      - ops_change
       - escalation
       - read_workspace_docs
     deny:
@@ -60,6 +61,52 @@ def build_govdir(tmp):
     shutil.copytree(os.path.join(REPO, "bin"), os.path.join(tmp, "bin"))
     shutil.copy(os.path.join(REPO, "capabilities.example.yaml"),
                 os.path.join(tmp, "capabilities.yaml"))
+    gate = os.path.join(tmp, "fake-readiness-gate.py")
+    with open(gate, "w", encoding="utf-8") as f:
+        f.write("""#!/usr/bin/env python3
+import json
+import os
+import sys
+status = sys.argv[sys.argv.index('--status') + 1]
+function = sys.argv[sys.argv.index('--function') + 1]
+environment = sys.argv[sys.argv.index('--environment') + 1]
+executor_ref = sys.argv[sys.argv.index('--executor-ref') + 1]
+work_item = os.path.basename(os.path.dirname(status))
+ok = work_item == 'OPS-PASS'
+print(json.dumps({
+    'ok': ok,
+    'function': function,
+    'work_item_id': work_item,
+    'environment': environment,
+    'executor_ref': executor_ref,
+    'issues': [] if ok else ['fixture gate is not green'],
+    'policy_version': 'test.1',
+    'policy_sha256': 'abc123',
+}))
+sys.exit(0 if ok else 1)
+""")
+    os.chmod(gate, 0o755)
+    with open(os.path.join(tmp, "capabilities.yaml"), "a", encoding="utf-8") as f:
+        f.write(f"""
+
+  - name: ops_change
+    description: "A mutating Ops action that requires the local readiness gate."
+    external_gate:
+      executable: "{gate}"
+      argv: ["readiness", "gate", "--status", "{{status_path}}", "--function", "{{function}}", "--environment", "{{environment}}", "--executor-ref", "{{executor_ref}}", "--json"]
+      work_item_env: SF_CIP_WORK_ITEM_ID
+      status_root_env: SF_CIP_READINESS_ROOT
+      work_item_re: "--work-item[[:space:]]+([A-Za-z0-9][A-Za-z0-9._-]*)"
+      status_filename: factory-readiness-status.json
+      function: ops
+      environment: staging
+      executor_ref: ops-wrapper:test
+      timeout_seconds: 10
+    matchers:
+      - tools: [terminal]
+        cmd_re: "ops-change"
+    deny_message: "Ops mutation requires a current green readiness packet."
+""")
     with open(os.path.join(tmp, "registry.yaml"), "w", encoding="utf-8") as f:
         f.write(TEST_REGISTRY)
     r = subprocess.run([sys.executable, os.path.join(tmp, "bin", "registry-validate.py")],
@@ -74,9 +121,10 @@ def build_govdir(tmp):
         sys.exit(2)
 
 
-def run_guard(govdir, role, tool, ti, session):
+def run_guard(govdir, role, tool, ti, session, extra_env=None):
     env = dict(os.environ)
     env["HERMES_AGENT_ROLE"] = role
+    env.update(extra_env or {})
     payload = json.dumps({"hook_event_name": "pre_tool_call", "tool_name": tool,
                           "tool_input": ti, "session_id": session})
     out = subprocess.run([sys.executable, os.path.join(govdir, "bin", "role-guard.py")],
@@ -87,9 +135,9 @@ def run_guard(govdir, role, tool, ti, session):
         return {}
 
 
-def check(govdir, label, expect, role, tool, ti, session):
+def check(govdir, label, expect, role, tool, ti, session, extra_env=None):
     global PASS, FAIL
-    r = run_guard(govdir, role, tool, ti, session)
+    r = run_guard(govdir, role, tool, ti, session, extra_env=extra_env)
     got = "block" if r.get("decision") == "block" else "allow"
     ok = got == expect
     print(f"{'PASS' if ok else 'FAIL'} [{label}] expect={expect} got={got}")
@@ -139,9 +187,36 @@ def main():
               {"command": "aws --profile prod s3 rm s3://bucket/key"}, "s3")
         check(tmp, "merge main", "block", "blocker", "terminal", {"command": "git push origin main"}, "s3")
 
+        print("-- H. Ops mutation requires the external readiness gate")
+        readiness_env = {"SF_CIP_READINESS_ROOT": os.path.join(tmp, "readiness")}
+        check(tmp, "ops missing work item", "block", "blocker", "terminal",
+              {"command": "ops-change apply"}, "s4", readiness_env)
+        check(tmp, "ops red readiness", "block", "blocker", "terminal",
+              {"command": "ops-change apply"}, "s4",
+              {**readiness_env, "SF_CIP_WORK_ITEM_ID": "OPS-BLOCK"})
+        check(tmp, "ops green readiness", "allow", "blocker", "terminal",
+              {"command": "ops-change apply --work-item OPS-PASS"}, "s4", readiness_env)
+        check(tmp, "ops traversal work item", "block", "blocker", "terminal",
+              {"command": "ops-change apply"}, "s4",
+              {**readiness_env, "SF_CIP_WORK_ITEM_ID": "../OPS-PASS"})
+
         print("\n=== UNKNOWN role (not in registry) -> governed caps BLOCK ===")
         check(tmp, "unknown edits src", "block", "nobody", "patch", {"path": "src/a.ts"}, "s9")
         check(tmp, "unknown benign", "allow", "nobody", "read_file", {"path": "/tmp/x"}, "s9")
+
+        print("\n=== COMPILED POLICY unavailable ===")
+        compiled = os.path.join(tmp, "compiled.json")
+        unavailable = os.path.join(tmp, "compiled.json.unavailable")
+        os.replace(compiled, unavailable)
+        try:
+            check(tmp, "configured fail closed", "block", "blocker", "terminal",
+                  {"command": "ops-change apply --work-item OPS-PASS"}, "s10",
+                  {"HERMES_GOVERNANCE_FAIL_CLOSED": "1"})
+            check(tmp, "default compatibility fail open", "allow", "blocker", "read_file",
+                  {"path": "/tmp/x"}, "s10",
+                  {"HERMES_GOVERNANCE_FAIL_CLOSED": "0"})
+        finally:
+            os.replace(unavailable, compiled)
 
         print(f"\n===== RESULT PASS={PASS} FAIL={FAIL} =====")
         print("ALL PASS" if FAIL == 0 else "SOME FAILED")

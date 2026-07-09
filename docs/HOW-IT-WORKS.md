@@ -161,6 +161,34 @@ You model this with a **gate**:
   precondition must be satisfied again. This is why research is allowed right
   after a consult in the same session, but blocked in a fresh one.
 
+### External readiness gates
+
+A governed capability can also execute an external, machine-readable gate on
+every call:
+
+```yaml
+external_gate:
+  executable: /home/raju/.local/bin/sf-cip
+  argv: [readiness, gate, --status, "{status_path}", --function, "{function}", --environment, "{environment}", --executor-ref, "{executor_ref}", --json]
+  work_item_env: SF_CIP_WORK_ITEM_ID
+  status_root_env: SF_CIP_READINESS_ROOT
+  work_item_fields: [work_item_id]
+  work_item_re: "--work-item[[:space:]]+([A-Za-z0-9][A-Za-z0-9._-]*)"
+  status_filename: factory-readiness-status.json
+  function: ops
+  environment: staging
+  executor_ref: ops-wrapper:staging-change
+  timeout_seconds: 10
+```
+
+The runtime does not use a shell. It accepts only a simple work-item identifier
+from a structured field, the configured command capture, or the environment
+fallback; constructs the status path below the configured root; executes the
+absolute binary; and requires exit code zero plus JSON `ok: true`. The returned
+function, work-item identifier, environment, and governed executor must match the
+request. Missing input, path escape, timeout, executable failure, malformed JSON,
+or a red result blocks the tool call.
+
 ---
 
 ## Roles at runtime

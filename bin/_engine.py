@@ -16,6 +16,7 @@ Public API:
 import json
 import os
 import re
+import subprocess
 import time
 
 COMPILED_NAME = "compiled.json"
@@ -136,8 +137,9 @@ def _audit(govdir, record):
 
 
 # ---------------------------------------------------------------------------
-def decide(model, role, tool, tool_input, session, govdir):
+def decide(model, role, tool, tool_input, session, govdir, env=None):
     ti = tool_input or {}
+    env = env or os.environ
     cap = map_capability(model, tool, ti)
 
     # benign — not a governed capability
@@ -175,6 +177,20 @@ def decide(model, role, tool, tool_input, session, govdir):
                         "capability": capname, "report_only": True}
             return {"decision": "block", "reason": reason,
                     "capability": capname, "report_only": False}
+        external_gate = cap.get("external_gate")
+        if external_gate:
+            gate_result = run_external_gate(external_gate, env, ti)
+            if not gate_result["ok"]:
+                reason = cap.get(
+                    "deny_message",
+                    f"'{capname}' requires a current external readiness gate.",
+                ).strip()
+                reason += f" [readiness gate blocked: {gate_result['reason']}]"
+                _audit(govdir, {"ts": int(time.time()), "role": role,
+                                "event": "external_gate_unmet", "capability": capname,
+                                "tool": tool, "args": _trim(ti), "session": session})
+                return {"decision": "block", "reason": reason,
+                        "capability": capname, "report_only": False}
         # allowed — set gate if this capability provides one
         if cap.get("sets_gate"):
             set_gate(govdir, role, session, cap["sets_gate"])
@@ -196,6 +212,106 @@ def decide(model, role, tool, tool_input, session, govdir):
                 "capability": capname, "report_only": True}
     return {"decision": "block", "reason": reason,
             "capability": capname, "report_only": False}
+
+
+def run_external_gate(config, env=None, tool_input=None):
+    """Run an admin-configured, no-shell JSON gate for a governed capability."""
+    env = env or os.environ
+    tool_input = tool_input or {}
+    work_env = config.get("work_item_env", "SF_CIP_WORK_ITEM_ID")
+    root_env = config.get("status_root_env", "SF_CIP_READINESS_ROOT")
+    work_item = ""
+    for field in config.get("work_item_fields") or ["work_item_id"]:
+        if tool_input.get(field):
+            work_item = str(tool_input[field]).strip()
+            break
+    if not work_item and config.get("work_item_re"):
+        match = re.search(str(config["work_item_re"]), str(tool_input.get("command") or ""), re.IGNORECASE)
+        if match:
+            work_item = str(match.group(1)).strip()
+    if not work_item:
+        work_item = (env.get(work_env) or "").strip()
+    if not work_item:
+        return {"ok": False, "reason": f"{work_env} is not set"}
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", work_item):
+        return {"ok": False, "reason": f"{work_env} has an invalid work item id"}
+    root = (env.get(root_env) or "").strip()
+    if not root:
+        return {"ok": False, "reason": f"{root_env} is not set"}
+    expanded_root = os.path.expanduser(root)
+    if not os.path.isabs(expanded_root):
+        return {"ok": False, "reason": f"{root_env} must resolve to an absolute path"}
+    root_real = os.path.realpath(expanded_root)
+    filename = config.get("status_filename", "factory-readiness-status.json")
+    status_path = os.path.realpath(os.path.join(root_real, work_item, filename))
+    try:
+        if os.path.commonpath([root_real, status_path]) != root_real:
+            return {"ok": False, "reason": "readiness status path escapes the configured root"}
+    except ValueError:
+        return {"ok": False, "reason": "readiness status path is invalid"}
+
+    executable = config.get("executable") or ""
+    function = config.get("function") or ""
+    environment = config.get("environment") or ""
+    executor_ref = config.get("executor_ref") or ""
+    argv = [executable]
+    try:
+        for arg in config.get("argv") or []:
+            argv.append(str(arg).format(
+                status_path=status_path,
+                work_item_id=work_item,
+                function=function,
+                environment=environment,
+                executor_ref=executor_ref,
+            ))
+        timeout = int(config.get("timeout_seconds", 10))
+    except (KeyError, ValueError, TypeError, IndexError):
+        return {"ok": False, "reason": "readiness gate configuration is invalid"}
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=dict(env),
+            check=False,
+        )
+    except FileNotFoundError:
+        return {"ok": False, "reason": "readiness gate executable is unavailable"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "reason": "readiness gate timed out"}
+    except OSError:
+        return {"ok": False, "reason": "readiness gate could not be executed"}
+    try:
+        payload = json.loads(completed.stdout or "{}")
+    except json.JSONDecodeError:
+        return {"ok": False, "reason": "readiness gate returned invalid JSON"}
+    if completed.returncode != 0 or not isinstance(payload, dict) or payload.get("ok") is not True:
+        issues = payload.get("issues") if isinstance(payload, dict) else None
+        detail = "gate returned non-green"
+        if isinstance(issues, list) and issues:
+            detail = str(issues[0])[:160]
+        return {"ok": False, "reason": detail}
+    returned_function = str(payload.get("function") or "")
+    returned_work_item = str(payload.get("work_item_id") or payload.get("jira_key") or "")
+    if function and returned_function != function:
+        return {"ok": False, "reason": "gate result function mismatch"}
+    if returned_work_item != work_item:
+        return {"ok": False, "reason": "gate result work item mismatch"}
+    if environment and str(payload.get("environment") or "") != environment:
+        return {"ok": False, "reason": "gate result environment mismatch"}
+    if executor_ref and str(payload.get("executor_ref") or "") != executor_ref:
+        return {"ok": False, "reason": "gate result executor mismatch"}
+    return {
+        "ok": True,
+        "reason": "",
+        "work_item_id": work_item,
+        "function": returned_function,
+        "environment": str(payload.get("environment") or ""),
+        "executor_ref": str(payload.get("executor_ref") or ""),
+        "policy_version": str(payload.get("policy_version") or ""),
+        "policy_sha256": str(payload.get("policy_sha256") or ""),
+    }
 
 
 def _trim(ti):

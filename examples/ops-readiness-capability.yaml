@@ -1,0 +1,36 @@
+# Merge this capability before broader mutation matchers in the Ops instance's
+# capabilities.yaml. Replace the matcher with the exact mutating Ops tools and
+# commands found during the EC2 inventory; do not activate a placeholder regex.
+- name: ops_governed_mutation
+  description: "A planned Ops mutation that requires current Software Factory readiness."
+  external_gate:
+    executable: /opt/hermes/hermes-agent/venv/bin/sf-cip
+    argv:
+      - readiness
+      - gate
+      - --status
+      - "{status_path}"
+      - --function
+      - "{function}"
+      - --environment
+      - "{environment}"
+      - --executor-ref
+      - "{executor_ref}"
+      - --policy
+      - /var/lib/bookmarked/sf-cip-policy/readiness-policy.json
+      - --json
+    work_item_env: SF_CIP_WORK_ITEM_ID
+    status_root_env: SF_CIP_READINESS_ROOT
+    work_item_fields: [work_item_id]
+    work_item_re: "(?:--work-item(?:-id)?[[:space:]]+|SF_CIP_WORK_ITEM_ID=)([A-Za-z0-9][A-Za-z0-9._-]*)"
+    status_filename: factory-readiness-status.json
+    function: ops
+    environment: REPLACE_WITH_EXACT_ENVIRONMENT
+    executor_ref: REPLACE_WITH_EXACT_WRAPPER_ID
+    timeout_seconds: 10
+  matchers:
+    - tools: [terminal]
+      cmd_re: "REPLACE_WITH_EXACT_OPS_MUTATION_MATCHER"
+  deny_message: >-
+    This Ops mutation requires a current green, policy-bound readiness packet.
+    Read-only investigation remains available.

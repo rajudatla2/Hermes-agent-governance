@@ -68,6 +68,51 @@ def main():
         g = c.get("gate")
         if g and "name" not in g:
             errors.append(f"{n}.gate missing name")
+        external = c.get("external_gate")
+        if external is not None:
+            if not isinstance(external, dict):
+                errors.append(f"{n}.external_gate must be an object")
+                continue
+            executable = str(external.get("executable") or "")
+            if not (executable and os.path.isabs(executable)):
+                errors.append(f"{n}.external_gate.executable must be an absolute path")
+            argv = external.get("argv")
+            if not isinstance(argv, list) or not argv or any(not isinstance(item, str) for item in argv):
+                errors.append(f"{n}.external_gate.argv must be a non-empty string list")
+            elif "{status_path}" not in argv:
+                errors.append(f"{n}.external_gate.argv must include {{status_path}}")
+            for field in ("work_item_env", "status_root_env"):
+                value = str(external.get(field) or "")
+                if not re.fullmatch(r"[A-Z][A-Z0-9_]*", value):
+                    errors.append(f"{n}.external_gate.{field} must be an uppercase environment variable")
+            fields = external.get("work_item_fields", ["work_item_id"])
+            if not isinstance(fields, list) or not fields or any(
+                not isinstance(value, str) or not value for value in fields
+            ):
+                errors.append(f"{n}.external_gate.work_item_fields must be a non-empty string list")
+            work_item_re = external.get("work_item_re")
+            if work_item_re:
+                try:
+                    external["work_item_re"] = normalize_re(str(work_item_re))
+                    if re.compile(external["work_item_re"]).groups < 1:
+                        errors.append(f"{n}.external_gate.work_item_re requires a capture group")
+                except re.error as e:
+                    errors.append(f"{n}.external_gate.work_item_re bad regex: {e}")
+            filename = str(external.get("status_filename") or "factory-readiness-status.json")
+            if os.path.basename(filename) != filename or filename in {"", ".", ".."}:
+                errors.append(f"{n}.external_gate.status_filename must be a basename")
+            try:
+                timeout = int(external.get("timeout_seconds", 10))
+            except (TypeError, ValueError):
+                timeout = 0
+            if not 1 <= timeout <= 60:
+                errors.append(f"{n}.external_gate.timeout_seconds must be between 1 and 60")
+            if not str(external.get("function") or "").strip():
+                errors.append(f"{n}.external_gate.function is required")
+            if not str(external.get("environment") or "").strip():
+                errors.append(f"{n}.external_gate.environment is required")
+            if not str(external.get("executor_ref") or "").strip():
+                errors.append(f"{n}.external_gate.executor_ref is required")
 
     # --- registry references ---
     reg_agents = reg_raw.get("agents", {})

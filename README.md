@@ -99,7 +99,8 @@ tracked.
    (`capabilities.yaml`, order matters).
 2. No governed capability matched → **ALLOW** (benign; agents stay usable).
 3. Matched a capability the agent **was granted** → **ALLOW**
-   (unless it is *gated* and the gate is unmet this session → BLOCK).
+   (unless it is *gated* and the gate is unmet this session, or its configured
+   external readiness gate is non-green → BLOCK).
 4. Matched a capability **not granted** → **BLOCK** (or ALLOW + log, if the
    agent's posture is `report_only`). The block reason tells the agent to report
    back to the requestor and notes that an admin can amend the registry.
@@ -107,6 +108,15 @@ tracked.
 Gate-setting capabilities (e.g. a `consult` step) record a per-session marker
 when they run, which satisfies *gated* capabilities (e.g. `codebase_research`)
 within a TTL. See [`docs/HOW-IT-WORKS.md`](docs/HOW-IT-WORKS.md) for the details.
+
+An `external_gate` is different: it executes an admin-configured JSON CLI with
+no shell immediately before every matching tool call. It derives the readiness
+status path from `SF_CIP_READINESS_ROOT` and a work item supplied as a structured
+tool field, extracted from the current governed wrapper command, or provided by
+the `SF_CIP_WORK_ITEM_ID` compatibility fallback. It requires the returned
+function, work item, environment, and governed executor to match and blocks on
+timeout, missing state, invalid JSON, or a non-green result. This is suitable for
+binding mutating Ops capabilities to the local Software Factory readiness gate.
 
 ---
 
@@ -214,6 +224,12 @@ The hooks **fail open**: if `compiled.json` is missing or unreadable, they allow
 the call rather than brick the agent. A broken registry stops *enforcing* until
 fixed — it never stops the agent from working. Run the validator in CI /
 pre-commit to catch breakage early.
+
+For a dedicated enforcement host, set `HERMES_GOVERNANCE_FAIL_CLOSED=1`. With
+that setting, invalid hook input or an unavailable compiled policy blocks tool
+execution. A configured `external_gate` always fails closed for its matching
+capability regardless of the role's `report_only` posture; unrelated read-only
+capabilities remain available while the readiness CLI itself is unavailable.
 
 ---
 
