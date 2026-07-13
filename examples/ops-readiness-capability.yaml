@@ -18,6 +18,10 @@
       - "{executor_ref}"
       - --policy
       - /var/lib/bookmarked/sf-cip-policy/readiness-policy.json
+      - --policy-signature
+      - /var/lib/bookmarked/sf-cip-policy/readiness-policy.json.sig
+      - --policy-public-key
+      - /var/lib/bookmarked/sf-cip-authority/keys/readiness-policy.pub
       - --json
     work_item_env: SF_CIP_WORK_ITEM_ID
     status_root_env: SF_CIP_READINESS_ROOT

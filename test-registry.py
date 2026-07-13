@@ -71,8 +71,14 @@ status = sys.argv[sys.argv.index('--status') + 1]
 function = sys.argv[sys.argv.index('--function') + 1]
 environment = sys.argv[sys.argv.index('--environment') + 1]
 executor_ref = sys.argv[sys.argv.index('--executor-ref') + 1]
+policy_signature = sys.argv[sys.argv.index('--policy-signature') + 1]
+policy_public_key = sys.argv[sys.argv.index('--policy-public-key') + 1]
 work_item = os.path.basename(os.path.dirname(status))
-ok = work_item == 'OPS-PASS'
+ok = (
+    work_item == 'OPS-PASS'
+    and policy_signature == '/var/lib/bookmarked/sf-cip-policy/readiness-policy.json.sig'
+    and policy_public_key == '/var/lib/bookmarked/sf-cip-authority/keys/readiness-policy.pub'
+)
 print(json.dumps({
     'ok': ok,
     'function': function,
@@ -93,7 +99,7 @@ sys.exit(0 if ok else 1)
     description: "A mutating Ops action that requires the local readiness gate."
     external_gate:
       executable: "{gate}"
-      argv: ["readiness", "gate", "--status", "{{status_path}}", "--function", "{{function}}", "--environment", "{{environment}}", "--executor-ref", "{{executor_ref}}", "--json"]
+      argv: ["readiness", "gate", "--status", "{{status_path}}", "--function", "{{function}}", "--environment", "{{environment}}", "--executor-ref", "{{executor_ref}}", "--policy-signature", "/var/lib/bookmarked/sf-cip-policy/readiness-policy.json.sig", "--policy-public-key", "/var/lib/bookmarked/sf-cip-authority/keys/readiness-policy.pub", "--json"]
       work_item_env: SF_CIP_WORK_ITEM_ID
       status_root_env: SF_CIP_READINESS_ROOT
       work_item_re: "--work-item[[:space:]]+([A-Za-z0-9][A-Za-z0-9._-]*)"
